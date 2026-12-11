@@ -2506,3 +2506,70 @@ export async function holdFailedOrderPrintJobs(data: {
         return { success: false, error: "Errore durante l'accodamento delle stampe di reparto" }
     }
 }
+
+export type PosReprintContext = { eventId: string, posDeviceId: string, cashSessionId: string }
+
+export async function listRecentPaidOrders(data: PosReprintContext) {
+    try {
+        const access = await ensurePosActionSession()
+        if (!access.success) return access
+        const { eventId, posDeviceId, cashSessionId } = data
+        if (![eventId, posDeviceId, cashSessionId].every(id => typeof id === "string" && /^[a-f\d]{24}$/i.test(id))) {
+            return { success: false as const, error: "Dati cassa non validi" }
+        }
+        await dbConnect()
+        const [event, device, session] = await Promise.all([
+            Event.exists({ _id: eventId, active: true, archived: { $ne: true } }),
+            PosDevice.exists({ _id: posDeviceId, eventId }),
+            getOpenCashSession(eventId, posDeviceId)
+        ])
+        if (!event || !device || !session.success || session.session.id !== cashSessionId) {
+            return { success: false as const, error: "Sessione di cassa non disponibile. Aggiorna il POS." }
+        }
+        const rows = await Order.find({ eventId, posDeviceId, cashSessionId, status: "PAID" })
+            .sort({ paidAt: -1, _id: -1 }).limit(3)
+            .select("pickupNumber paidAt createdAt customer totalAmount").lean() as Array<{
+                _id: { toString(): string }, pickupNumber?: number, paidAt?: Date, createdAt: Date,
+                customer?: { name?: string, table?: string }, totalAmount: number
+            }>
+        return { success: true as const, orders: rows.map(row => ({
+            id: row._id.toString(), code: getOrderCodeFromOrder(row),
+            paidAt: (row.paidAt ?? row.createdAt).toISOString(), total: row.totalAmount,
+            customer: row.customer?.name || (row.customer?.table ? `Tavolo ${row.customer.table}` : "")
+        })) }
+    } catch (error) {
+        console.error("List recent paid orders", error)
+        return { success: false as const, error: "Impossibile recuperare gli ultimi ordini" }
+    }
+}
+
+export async function reprintRecentPaidOrder(data: PosReprintContext & { orderId: string }) {
+    const recent = await listRecentPaidOrders(data)
+    if (!recent.success) return recent
+    if (!recent.orders.some(order => order.id === data.orderId)) {
+        return { success: false as const, error: "Ordine non presente negli ultimi tre pagamenti. Riapri l’elenco." }
+    }
+    const { eventId, posDeviceId, cashSessionId, orderId } = data
+    const until = new Date(Date.now() + 5 * 60_000)
+    try {
+        const claim = await Order.updateOne({
+            _id: orderId, eventId, posDeviceId, cashSessionId, status: "PAID",
+            $or: [{ posReprintUntil: null }, { posReprintUntil: { $lte: new Date() } }]
+        }, { $set: { posReprintUntil: until } }, { timestamps: false })
+        if (!claim.modifiedCount) return { success: false as const, error: "Ristampa già in corso o ordine non disponibile" }
+        try {
+            const results = await PrinterService.routeOrderToPrinters(orderId, posDeviceId, "CASHIER_ONLY")
+            if (!results?.length) return { success: false as const, error: "Stampe non disponibili. Verifica la stampante di cassa e lo stato dell’ordine." }
+            const sent = results.filter(Boolean).length
+            if (sent !== results.length) {
+                return { success: false as const, error: `Ristampa incompleta: ${sent} di ${results.length} documenti inviati. Controlla la stampante prima di riprovare.` }
+            }
+            return { success: true as const, sent }
+        } finally {
+            await Order.updateOne({ _id: orderId, posReprintUntil: until }, { $unset: { posReprintUntil: 1 } }, { timestamps: false })
+        }
+    } catch (error) {
+        console.error("Reprint recent paid order", error)
+        return { success: false as const, error: "Esito incerto. Verifica la stampa prima di riprovare." }
+    }
+}
