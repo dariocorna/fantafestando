@@ -20,7 +20,7 @@ interface MonitorPrinterOption {
 interface PrintJobItem {
     id: string;
     status: PrintJobStatus;
-    source: "ORDER" | "CASH_SESSION" | "MANUAL_TEST";
+    source: "ORDER" | "POS_REPRINT" | "CASH_SESSION" | "MANUAL_TEST";
     printType: PrintJobType;
     destinationHost: string;
     destinationPort: number;
@@ -301,7 +301,7 @@ export function PrintJobsMonitor({
                                                     RETRY x{job.automaticRetryCount}
                                                 </span>
                                             ) : null}
-                                            <span className="text-xs font-semibold text-slate-500">{job.source}</span>
+                                            <span className="text-xs font-semibold text-slate-500">{job.source === "POS_REPRINT" ? "Ristampa POS" : job.source}</span>
                                         </div>
                                         <p className="mt-1 text-sm font-semibold text-slate-800">
                                             {job.printer?.name || `${job.destinationHost}:${job.destinationPort}`}

@@ -453,3 +453,11 @@ Refactoring dei report di stampa con focus su completezza informativa e leggibil
 **Test E2E**: `e2e/print_queue_recovery.spec.ts` con accodamento POS di più
 ordini, ripresa automatica e verifica anti-duplicazione.
 **Issue collegata**: `#121`.
+
+## 🔄 Epica 37: Ristampa rapida dal POS
+
+- Menu cassa desktop e mobile con conferma per gli ultimi tre ordini pagati della sessione aperta, anche TEST.
+- Riepilogo e tagliandi cliente dalla cronologia, con rigenerazione in assenza degli originali. Esclusi reparto e allegati.
+- Il monitor distingue le ristampe POS. Il recupero è manuale e indipendente dalla coda reparto.
+
+**Test E2E**: `e2e/pos_reprint.spec.ts`.

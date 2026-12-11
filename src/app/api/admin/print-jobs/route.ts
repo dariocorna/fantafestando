@@ -16,7 +16,7 @@ function parseLimit(value: string | null): number {
 
 function resolvePrintType(
     value: unknown,
-    source: "ORDER" | "CASH_SESSION" | "MANUAL_TEST"
+    source: "ORDER" | "POS_REPRINT" | "CASH_SESSION" | "MANUAL_TEST"
 ): "CUSTOMER_ORDER" | "KITCHEN_ORDER" | "CASHIER_SUMMARY" | "CASH_SESSION_SUMMARY" | "EASTER_EGG_IMAGE" | "MANUAL_TEST" {
     if (typeof value === "string" && allowedPrintTypes.has(value)) {
         return value as "CUSTOMER_ORDER" | "KITCHEN_ORDER" | "CASHIER_SUMMARY" | "CASH_SESSION_SUMMARY" | "EASTER_EGG_IMAGE" | "MANUAL_TEST";
@@ -64,7 +64,7 @@ export async function GET(request: NextRequest) {
             .populate("printerId", "name ip port type isVirtual emulatorSlot")
             .lean() as Array<{
                 _id: { toString(): string } | string;
-                source: "ORDER" | "CASH_SESSION" | "MANUAL_TEST";
+                source: "ORDER" | "POS_REPRINT" | "CASH_SESSION" | "MANUAL_TEST";
                 printType?: "CUSTOMER_ORDER" | "KITCHEN_ORDER" | "CASHIER_SUMMARY" | "CASH_SESSION_SUMMARY" | "EASTER_EGG_IMAGE" | "MANUAL_TEST";
                 status: "QUEUED" | "HELD" | "SENT" | "FAILED";
                 destinationHost: string;

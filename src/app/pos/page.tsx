@@ -45,6 +45,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { usePosStockRealtime } from "@/hooks/use-pos-stock-realtime"
 import { buildProductQuantityMap, decrementProductQuantityInCart, replaceSingleCartUnit } from "@/lib/pos-cart"
 import { buildCashReceivedSuggestions, formatCents, normalizeCashReceivedInput, toCents } from "@/lib/cash-change"
+import { RecentOrdersDialog } from "./components/recent-orders-dialog"
 import { PosInlineStockEditor } from "@/components/pos-inline-stock-editor"
 
 const POS_TOUCH_BREAKPOINT = 1024
@@ -569,6 +570,7 @@ export default function PosPage() {
     const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false)
     const [isPendingOrdersSheetOpen, setIsPendingOrdersSheetOpen] = useState(false)
     const [isCartSheetOpen, setIsCartSheetOpen] = useState(false)
+    const [showRecentOrders, setShowRecentOrders] = useState(false)
     const [isCashStatusSheetOpen, setIsCashStatusSheetOpen] = useState(false)
     const [orderCode, setOrderCode] = useState("")
     const [pendingOrderLoadRequest, setPendingOrderLoadRequest] = useState<{ code: string } | null>(null)
@@ -2187,6 +2189,18 @@ export default function PosPage() {
         </div>
     )
 
+    const recentOrdersButton = cashSession && (
+        <Button type="button" variant="outline" className="h-11 w-full font-bold"
+            disabled={isStockMode || isProcessing || isCashSessionLoading || isCashSessionActionLoading || !!cashSession.closeFailedError}
+            onClick={(event) => {
+                event.currentTarget.closest("details")?.removeAttribute("open")
+                setIsCashStatusSheetOpen(false)
+                setShowRecentOrders(true)
+            }}>
+            <Printer size={16} /> Ristampa ultimi ordini
+        </Button>
+    )
+
     if (isMobilePos === undefined) {
         return (
             <div className="brand-surface-pos h-screen w-screen overflow-hidden bg-[#f7fbff]" data-testid="pos-brand-shell">
@@ -2401,6 +2415,7 @@ export default function PosPage() {
                                     </p>
                                 </div>
                             ) : null}
+                            {recentOrdersButton}
                             {cashSession ? (
                                 <Button
                                     type="button"
@@ -2909,6 +2924,10 @@ export default function PosPage() {
                 </SheetContent>
             </Sheet>
 
+            {showRecentOrders && cashSession && selectedPosDeviceId && activeEventId && (
+                <RecentOrdersDialog key={cashSession.id} eventId={activeEventId} posDeviceId={selectedPosDeviceId}
+                    cashSessionId={cashSession.id} onClose={() => setShowRecentOrders(false)} />
+            )}
             <Sheet open={isCashStatusSheetOpen} onOpenChange={setIsCashStatusSheetOpen}>
                 <SheetContent side="bottom" className="max-h-[82dvh] rounded-t-3xl px-0 pb-0 lg:hidden">
                     <SheetHeader className="border-b border-[#d9e6f8] px-4 pb-3">
@@ -2942,6 +2961,7 @@ export default function PosPage() {
                                 </p>
                             </div>
                         ) : null}
+                        {recentOrdersButton}
                         {cashSession ? (
                             <Button
                                 type="button"

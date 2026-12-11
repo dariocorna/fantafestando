@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { claimKitchenPrinterQueueLease } from "../src/lib/print-queue";
+import CashSession from "../src/models/CashSession";
 import Category from "../src/models/Category";
 import Order from "../src/models/Order";
 import Peripheral from "../src/models/Peripheral";
@@ -9,8 +11,6 @@ import Product from "../src/models/Product";
 import {
     createActiveEventDirect,
     deleteEvent,
-    openCashSessionIfRequired,
-    openPosAndSelectDevice,
     setAdminEventContextCookie,
     uniqueSuffix,
 } from "./utils/fixtures";
@@ -59,7 +59,7 @@ test.describe("Print Queue Recovery", () => {
                 type: "CASH_BOX",
                 config: {},
             });
-            await PosDevice.create({
+            const pos = await PosDevice.create({
                 eventId,
                 name: posName,
                 printerId: cashierPrinter._id,
@@ -95,8 +95,12 @@ test.describe("Print Queue Recovery", () => {
                 .select("_id orderId status")
                 .lean() as unknown as Promise<KitchenPrintJob[]>;
 
-            await openPosAndSelectDevice(page, posName);
-            await openCashSessionIfRequired(page);
+            await CashSession.create({ eventId, posDeviceId: pos._id, openingFloatAmount: 0, openedAt: new Date() });
+            await page.addInitScript(id => localStorage.setItem("fantafestando_pos_id", id), String(pos._id));
+            await page.goto("/pos");
+            await expect(page.getByRole("button", { name: /Cassa aperta/ }).or(
+                page.getByTestId("pos-desktop-cash-menu-trigger").filter({ hasText: "APERTA" })
+            )).toBeVisible();
 
             await page.locator("button").filter({ hasText: shortName }).first().click();
             await page.getByRole("button", { name: "PAGA ORA", exact: true }).click();
@@ -118,18 +122,10 @@ test.describe("Print Queue Recovery", () => {
             await expect(queuedDialog).toBeVisible();
             await expect(queuedDialog).toContainText("Puoi proseguire con il prossimo ordine");
 
-            // Freeze only after the cashier action has acquired and released
-            // the real lease. This keeps the two-job UI count deterministic
-            // without changing the semantics of FAILED -> HELD.
-            await Printer.updateOne(
-                { _id: kitchenPrinter._id },
-                {
-                    $set: {
-                        printQueueLeaseToken: `e2e-${suffix}`,
-                        printQueueLeaseExpiresAt: new Date(Date.now() + 60_000),
-                    },
-                },
-            );
+            // Wait for the active worker to release the printer instead of overwriting its lease.
+            await expect.poll(() => claimKitchenPrinterQueueLease(
+                kitchenPrinter._id, `e2e-${suffix}`, new Date(Date.now() + 60_000)
+            )).toBe(true);
             await expect.poll(async () => (await listKitchenJobs()).map((job) => job.status)).toEqual(["HELD"]);
             expect((await listKitchenJobs())[0]._id.toString()).toBe(failedJobId);
             await queuedDialog.getByRole("button", { name: "OK", exact: true }).click();

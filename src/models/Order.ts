@@ -3,6 +3,7 @@ import type { ProductKind } from './Product';
 
 export interface IOrder extends Document {
     eventId: Types.ObjectId;
+    posReprintUntil?: Date;
     cashSessionId?: Types.ObjectId;
     pickupNumber?: number;
     status: "PENDING" | "PAID" | "CANCELLED";
@@ -222,6 +223,7 @@ const OrderSchema = new Schema<IOrder>({
     sumupWebhookClaimToken: { type: String },
     sumupWebhookClaimedAt: { type: Date },
     posDeviceId: { type: Schema.Types.ObjectId, ref: 'PosDevice' },
+    posReprintUntil: { type: Date, select: false },
     cashSessionId: { type: Schema.Types.ObjectId, ref: 'CashSession' },
     stockOverrideApproved: { type: Boolean, default: false },
     stockAdjustments: [{

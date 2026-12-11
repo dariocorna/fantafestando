@@ -118,7 +118,7 @@ describe("print queue", () => {
             {
                 eventId: "event-1",
                 orderId: "order-1",
-                source: "ORDER",
+                source: { $in: ["ORDER", "POS_REPRINT"] },
                 status: "QUEUED",
                 heldSince: { $exists: false },
                 retryClaimedAt: { $lte: expect.any(Date) }

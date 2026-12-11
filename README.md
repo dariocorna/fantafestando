@@ -90,6 +90,12 @@ In **Admin → Impostazioni**, per ciascuna festa puoi saltare il riepilogo di o
 
 Per i piatti numerati valgono le regole di stampa del catalogo. Il riepilogo di chiusura cassa è indipendente dalle opzioni di stampa dell’ordine.
 
+### Ristampa rapida in cassa
+
+Nel menu della cassa aperta scegli **Ristampa ultimi ordini**, seleziona uno degli ultimi tre pagamenti della sessione e conferma. La lista resta disponibile dopo un ricaricamento anche nelle sessioni TEST. Il carrello in corso rimane invariato.
+
+La stampante di cassa riceve il riepilogo e i tagliandi cliente previsti per l’ordine. Sono escluse le copie reparto, anche quelle configurate in cassa, e le foto. Se mancano i documenti originali, il POS li rigenera con le impostazioni correnti. Prima di riprovare dopo un errore controlla le copie già uscite. Per gli ordini precedenti consulta il riepilogo amministrativo, dove la ristampa può coinvolgere anche i reparti.
+
 ## Preparazioni numerate
 
 1. In Admin Catalogo, abilita `Preparazione numerata` sulle categorie che devono entrare nel flusso, ad esempio Pizza e Calamari.
