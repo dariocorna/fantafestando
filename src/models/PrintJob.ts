@@ -1,6 +1,6 @@
 import mongoose, { Schema, Document, Types } from "mongoose";
 
-export type PrintJobSource = "ORDER" | "CASH_SESSION" | "MANUAL_TEST";
+export type PrintJobSource = "ORDER" | "POS_REPRINT" | "CASH_SESSION" | "MANUAL_TEST";
 export type PrintJobStatus = "QUEUED" | "HELD" | "SENT" | "FAILED";
 export type PrintJobType =
     | "CUSTOMER_ORDER"
@@ -10,10 +10,13 @@ export type PrintJobType =
     | "EASTER_EGG_IMAGE"
     | "MANUAL_TEST";
 
+export type CashierBatch = { id: string; index: number; size: number };
+
 export interface IPrintJob extends Document {
     eventId: Types.ObjectId;
     printerId?: Types.ObjectId;
     orderId?: Types.ObjectId;
+    cashierBatch?: CashierBatch;
     source: PrintJobSource;
     printType: PrintJobType;
     queueRecoverable: boolean;
@@ -39,9 +42,10 @@ const PrintJobSchema = new Schema<IPrintJob>({
     eventId: { type: Schema.Types.ObjectId, ref: "Event", required: true, index: true },
     printerId: { type: Schema.Types.ObjectId, ref: "Printer" },
     orderId: { type: Schema.Types.ObjectId, ref: "Order" },
+    cashierBatch: { type: new Schema({ id: String, index: Number, size: Number }, { _id: false }) },
     source: {
         type: String,
-        enum: ["ORDER", "CASH_SESSION", "MANUAL_TEST"],
+        enum: ["ORDER", "POS_REPRINT", "CASH_SESSION", "MANUAL_TEST"],
         required: true,
         default: "ORDER"
     },

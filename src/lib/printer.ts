@@ -9,7 +9,7 @@ import Category from "@/models/Category";
 import PosDevice from "@/models/PosDevice";
 import PrinterModel from "@/models/Printer";
 import Event from "@/models/Event";
-import PrintJobModel, { type PrintJobSource, type PrintJobType } from "@/models/PrintJob";
+import PrintJobModel, { type PrintJobSource, type PrintJobType, type CashierBatch } from "@/models/PrintJob";
 import mongoose from "mongoose";
 import dbConnect from "./mongoose";
 import { getOrderCodeFromOrder } from "./order-code";
@@ -50,6 +50,8 @@ export interface PrinterCommandJob {
     emulatorSlot?: number;
     printerId?: string;
     eventId?: string;
+    savedDocument?: PrintDocumentV2;
+    cashierBatch?: CashierBatch;
     queueRecoverable?: boolean;
     source?: PrintJobSource;
     printType?: PrintJobType;
@@ -1056,6 +1058,7 @@ export class PrinterService {
         printerId?: string;
         orderId?: string;
         source: PrintJobSource;
+        cashierBatch?: CashierBatch;
         printType: PrintJobType;
         queueRecoverable?: boolean;
         status?: "QUEUED" | "HELD" | "SENT" | "FAILED";
@@ -1080,6 +1083,7 @@ export class PrinterService {
                 printerId: params.printerId || undefined,
                 orderId: normalizedOrderId,
                 source: params.source,
+                cashierBatch: params.cashierBatch,
                 printType: params.printType,
                 queueRecoverable: Boolean(params.queueRecoverable),
                 status: params.status || "QUEUED",
@@ -1421,7 +1425,7 @@ export class PrinterService {
         options?: { immediateFailureReason?: string }
     ) {
         const printType = job.printType || "CUSTOMER_ORDER";
-        const document = buildOrderPrintDocumentV2({
+        const document = job.savedDocument ?? buildOrderPrintDocumentV2({
             printType,
             title: job.title || "COMANDA",
             eventName: job.eventName,
@@ -1460,6 +1464,7 @@ export class PrinterService {
             printerId: job.printerId,
             orderId: job.orderId,
             source: job.source || "ORDER",
+            cashierBatch: job.cashierBatch,
             printType,
             queueRecoverable: Boolean(job.queueRecoverable),
             destinationHost: destinationHost || "unknown",
@@ -1470,7 +1475,7 @@ export class PrinterService {
             liveClaimExpiresAt: kitchenLease?.expiresAt
         });
 
-        if (kitchenLease && !logId) return false;
+        if ((kitchenLease || job.source === "POS_REPRINT") && !logId) return false;
         let kitchenLeaseClaimed = false;
 
         try {
@@ -1814,7 +1819,8 @@ export class PrinterService {
         }
     }
 
-    static async routeOrderToPrinters(orderId: string, posDeviceId?: string) {
+    static async routeOrderToPrinters(orderId: string, posDeviceId?: string, mode: "ALL" | "CASHIER_ONLY" = "ALL") {
+        const cashierOnly = mode === "CASHIER_ONLY";
         await dbConnect();
         const order = await Order.findById(orderId).lean() as ({
             _id: { toString(): string };
@@ -1864,7 +1870,10 @@ export class PrinterService {
         let cashierPrinter: PrinterDestinationRef | undefined;
         if (posDeviceId) {
             const device = await PosDevice.findById(posDeviceId).populate("printerId").lean() as ({
+                eventId?: unknown;
                 printerId?: {
+                    eventId?: unknown;
+                    type?: string;
                     _id?: unknown;
                     ip?: string;
                     port?: number;
@@ -1873,6 +1882,8 @@ export class PrinterService {
                 };
             } | null);
 
+            if (cashierOnly && (String(device?.eventId) !== eventId || device?.printerId?.type !== "CASHIER"
+                || String(device.printerId.eventId) !== eventId)) return [];
             if (device?.printerId) {
                 cashierPrinter = {
                     id: device.printerId._id ? String(device.printerId._id) : undefined,
@@ -1881,6 +1892,54 @@ export class PrinterService {
                     isVirtual: Boolean(device.printerId.isVirtual),
                     emulatorSlot: device.printerId.emulatorSlot
                 };
+            }
+        }
+
+        const savedEntries: Array<{ job: PrinterCommandJob; copies: number }> = [];
+        let expectedSize: number | undefined;
+        if (cashierOnly) {
+            if (!cashierPrinter?.ip || order.status !== "PAID") return [];
+            const history = await PrintJobModel.find({
+                eventId, orderId, source: "ORDER", printType: { $in: ["CASHIER_SUMMARY", "CUSTOMER_ORDER"] }
+            }).sort({ createdAt: 1, _id: 1 }).select("printType document copies status cashierBatch updatedAt").lean() as Array<{
+                cashierBatch?: CashierBatch;
+                updatedAt?: Date;
+                printType: "CASHIER_SUMMARY" | "CUSTOMER_ORDER";
+                document: Record<string, unknown>;
+                copies: number;
+                status: string;
+            }>;
+            // Admin reprints also use ORDER. Keep the first batch, including identical per-unit tickets.
+            // Legacy batches have no ID. Their next summary starts another print run.
+            const boundary = history.findIndex((job, index) => index > 0 && (
+                job.cashierBatch?.id !== history[0].cashierBatch?.id
+                || (!job.cashierBatch && job.printType === "CASHIER_SUMMARY")
+            ));
+            const originals = boundary < 0 ? history : history.slice(0, boundary);
+            if (originals.length) {
+                expectedSize = originals[0].cashierBatch?.size;
+                for (const original of originals) {
+                    const savedDocument = normalizeLegacyPrintDocument(original.document);
+                    const interrupted = original.status === "QUEUED" && original.updatedAt
+                        && original.updatedAt.getTime() <= Date.now() - 5 * 60_000;
+                    if (savedDocument.printType !== original.printType || (!interrupted && !["SENT", "FAILED"].includes(original.status))) return [];
+                    savedEntries.push({
+                        copies: original.copies || 1,
+                        job: {
+                            ip: cashierPrinter.ip, port: cashierPrinter.port, printerId: cashierPrinter.id,
+                            isVirtual: cashierPrinter.isVirtual, emulatorSlot: cashierPrinter.emulatorSlot,
+                            eventId, orderId, source: "POS_REPRINT", printType: original.printType,
+                            title: savedDocument.title, items: [], savedDocument, cashierBatch: original.cashierBatch
+                        }
+                    });
+                }
+                // A legacy summary separates print runs. Its saved tickets remain authoritative
+                // even if the catalog now groups or splits the same order differently.
+                const legacyWithTickets = expectedSize === undefined && originals[0].printType === "CASHIER_SUMMARY"
+                    && originals.length > 1;
+                if (legacyWithTickets || expectedSize === savedEntries.length) {
+                    return this.dispatchJobsSequentiallyPerDestination(savedEntries);
+                }
             }
         }
 
@@ -2022,7 +2081,7 @@ export class PrinterService {
             port: cashierPrinter?.port || DEFAULT_PRINTER_PORT,
             printerId: cashierPrinter?.id,
             eventId,
-            source: "ORDER",
+            source: cashierOnly ? "POS_REPRINT" : "ORDER",
             printType: "CUSTOMER_ORDER",
             isVirtual: Boolean(cashierPrinter?.isVirtual),
             emulatorSlot: cashierPrinter?.emulatorSlot,
@@ -2205,9 +2264,11 @@ export class PrinterService {
             printJobs.push({ job: summaryJob, copies: 1 });
         }
 
-        kitchenJobsByGroup.forEach((job) => {
-            printJobs.push({ job, copies: 1 });
-        });
+        if (!cashierOnly) {
+            kitchenJobsByGroup.forEach((job) => {
+                printJobs.push({ job, copies: 1 });
+            });
+        }
 
         Array.from(customerJobsByGroup.values())
             .filter((job) => job.items.length > 0)
@@ -2215,6 +2276,31 @@ export class PrinterService {
                 printJobs.push({ job, copies: 1 });
             });
 
+        if (cashierOnly) {
+            // Interrupted batches retain their original positions. Legacy histories have no
+            // indices, so use one generated run to bound the number of customer tickets.
+            if (expectedSize !== undefined && printJobs.length !== expectedSize) return [];
+            if (savedEntries.length && expectedSize === undefined) {
+                const summary = savedEntries.find(entry => entry.job.printType === "CASHIER_SUMMARY");
+                const tickets = savedEntries.filter(entry => entry.job.printType === "CUSTOMER_ORDER");
+                const generated = printJobs.filter(entry => entry.job.printType === "CUSTOMER_ORDER");
+                if (!summary && !generated.length && tickets.length > 1) return [];
+                const customerCopies = generated.length ? generated.map((entry, i) => tickets[i] ?? entry) : tickets;
+                return this.dispatchJobsSequentiallyPerDestination(summary ? [summary, ...customerCopies] : customerCopies);
+            }
+            for (const entry of savedEntries) {
+                const index = entry.job.cashierBatch?.index;
+                if (index === undefined || printJobs[index]?.job.printType !== entry.job.printType) return [];
+                printJobs[index] = entry;
+            }
+            return this.dispatchJobsSequentiallyPerDestination(printJobs);
+        }
+
+        const batchId = randomUUID();
+        const cashierEntries = printJobs.filter(({ job }) => job.printType !== "KITCHEN_ORDER");
+        cashierEntries.forEach(({ job }, index) => {
+            job.cashierBatch = { id: batchId, index, size: cashierEntries.length };
+        });
         const results = await this.dispatchJobsSequentiallyPerDestination(printJobs);
 
         const attachment = order.easterEggAttachment;

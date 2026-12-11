@@ -9,6 +9,7 @@ const {
     posDeviceFindByIdMock,
     productFindMock,
     categoryFindMock,
+    printJobFindMock,
     printJobExistsMock
 } = vi.hoisted(() => ({
     dbConnectMock: vi.fn(),
@@ -18,6 +19,7 @@ const {
     posDeviceFindByIdMock: vi.fn(),
     productFindMock: vi.fn(),
     categoryFindMock: vi.fn(),
+    printJobFindMock: vi.fn(),
     printJobExistsMock: vi.fn()
 }));
 
@@ -57,7 +59,7 @@ vi.mock("@/models/Category", () => ({
 }));
 
 vi.mock("@/models/PrintJob", () => ({
-    default: { exists: printJobExistsMock }
+    default: { exists: printJobExistsMock, find: printJobFindMock }
 }));
 
 import { PrinterService } from "@/lib/printer";
@@ -1502,5 +1504,135 @@ describe("PrinterService.routeOrderToPrinters", () => {
         await PrinterService.routeOrderToPrinters("order-raster", "pos-1");
         expect(printRasterSpy).toHaveBeenCalledOnce();
         expect(orderUpdateOneMock).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("CASHIER_ONLY", () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mockOrder(buildOrder("sale", {
+            easterEggAttachment: { rasterWidth: 8, rasterHeight: 1, rasterData: Buffer.from([1]) }
+        }));
+        mockEvent({ name: "Festa" });
+        mockPosDevice({ eventId: "evt-1", printerId: { _id: "cash", eventId: "evt-1", type: "CASHIER", ip: "127.0.0.1" } });
+    });
+
+    function originals(rows: unknown[]) {
+        printJobFindMock.mockReturnValue({ sort: () => ({ select: () => ({ lean: async () => rows }) }) });
+    }
+
+    test("uses only original customer documents, including distinct tickets with the same content", async () => {
+        const ticket = { printType: "CUSTOMER_ORDER", status: "SENT", document: {
+            schemaVersion: 2, printType: "CUSTOMER_ORDER", title: "Originale", pizzaNumber: 12
+        } };
+        originals([
+            { ...ticket, cashierBatch: { id: "sale", size: 2, index: 0 } },
+            { ...ticket, status: "FAILED", cashierBatch: { id: "sale", size: 2, index: 1 } },
+            { ...ticket, cashierBatch: { id: "admin-copy", size: 1, index: 0 } }
+        ]);
+        const print = vi.spyOn(PrinterService, "printComanda").mockResolvedValue(true);
+        try {
+            expect(await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY")).toEqual([true, true]);
+            expect(printJobFindMock).toHaveBeenCalledWith({
+                eventId: "evt-1", orderId: "sale", source: "ORDER", printType: { $in: ["CASHIER_SUMMARY", "CUSTOMER_ORDER"] }
+            });
+            expect(productFindMock).not.toHaveBeenCalled();
+            expect(print.mock.calls[0][0]).toMatchObject({
+                source: "POS_REPRINT", printerId: "cash", savedDocument: { title: "Originale", pizzaNumber: 12 }
+            });
+        } finally {
+            print.mockRestore();
+        }
+    });
+
+    test("limits legacy reruns to the first summary and accepts interrupted cashier jobs", async () => {
+        const summary = { printType: "CASHIER_SUMMARY", status: "SENT", document: { printType: "CASHIER_SUMMARY" } };
+        const ticket = { printType: "CUSTOMER_ORDER", status: "QUEUED", updatedAt: new Date(0), document: { printType: "CUSTOMER_ORDER" } };
+        mockProducts([{ _id: "prod-1", categoryId: "bar" }]);
+        mockCategories([{ _id: "bar" }]);
+        originals([summary, ticket, summary, ticket]);
+        const print = vi.spyOn(PrinterService, "printComanda").mockResolvedValue(true);
+        try {
+            expect(await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY")).toEqual([true, true]);
+            expect(print.mock.calls.map(([job]) => job.printType)).toEqual(["CASHIER_SUMMARY", "CUSTOMER_ORDER"]);
+        } finally {
+            print.mockRestore();
+        }
+    });
+
+    test("preserves both legacy per-unit tickets even after the catalog switches to grouped printing", async () => {
+        mockProducts([{ _id: "prod-1", categoryId: "bar", splitKitchenPrintPerUnit: false }]);
+        mockCategories([{ _id: "bar" }]);
+        const summary = { printType: "CASHIER_SUMMARY", status: "SENT", document: { printType: "CASHIER_SUMMARY" } };
+        const ticket = { printType: "CUSTOMER_ORDER", status: "SENT", document: { printType: "CUSTOMER_ORDER" } };
+        originals([summary, ticket, ticket, summary, ticket]);
+        const print = vi.spyOn(PrinterService, "printComanda").mockResolvedValue(true);
+        try {
+            expect(await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY")).toEqual([true, true, true]);
+            expect(print.mock.calls.map(([job]) => job.printType)).toEqual(["CASHIER_SUMMARY", "CUSTOMER_ORDER", "CUSTOMER_ORDER"]);
+            expect(productFindMock).not.toHaveBeenCalled();
+        } finally {
+            print.mockRestore();
+        }
+    });
+
+    test("regenerates a missing customer ticket while preserving the recorded summary", async () => {
+        mockProducts([{ _id: "prod-1", categoryId: "bar" }]);
+        mockCategories([{ _id: "bar", printKitchenCopyAtCashier: true }]);
+        originals([{ printType: "CASHIER_SUMMARY", status: "SENT", cashierBatch: { id: "sale", size: 2, index: 0 },
+            document: { schemaVersion: 2, printType: "CASHIER_SUMMARY", title: "Originale" } }]);
+        const print = vi.spyOn(PrinterService, "printComanda").mockResolvedValue(true);
+        try {
+            expect(await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY")).toEqual([true, true]);
+            expect(print.mock.calls[0][0].savedDocument?.title).toBe("Originale");
+            expect(print.mock.calls[1][0]).toMatchObject({ source: "POS_REPRINT", printType: "CUSTOMER_ORDER" });
+        } finally {
+            print.mockRestore();
+        }
+    });
+
+    test("bounds legacy customer-only reruns without dropping identical per-unit tickets", async () => {
+        mockEvent({ settings: { suppressCashierOrderSummary: true } });
+        mockOrder(buildOrder("sale", { cart: [{ productId: "prod-1", snapshotName: "Panino", quantity: 2, splitPrintPerUnit: true }] }));
+        mockProducts([{ _id: "prod-1", categoryId: "bar", splitKitchenPrintPerUnit: true }]);
+        mockCategories([{ _id: "bar" }]);
+        const ticket = { printType: "CUSTOMER_ORDER", status: "SENT", document: { printType: "CUSTOMER_ORDER" } };
+        originals([ticket, ticket, ticket, ticket]);
+        const print = vi.spyOn(PrinterService, "printComanda").mockResolvedValue(true);
+        try {
+            expect(await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY")).toEqual([true, true]);
+            expect(print.mock.calls.every(([job]) => job.printType === "CUSTOMER_ORDER")).toBe(true);
+        } finally {
+            print.mockRestore();
+        }
+    });
+
+    test("fallback excludes department copies at both destinations and the photo", async () => {
+        originals([]);
+        mockProducts([{ _id: "prod-1", categoryId: "bar" }]);
+        mockCategories([{ _id: "bar", printKitchenCopyAtCashier: true,
+            printerId: { _id: "kitchen", ip: "127.0.0.2", type: "KITCHEN" } }]);
+        const print = vi.spyOn(PrinterService, "printComanda").mockResolvedValue(true);
+        const photo = vi.spyOn(PrinterService, "printRasterImage").mockResolvedValue(true);
+        try {
+            await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY");
+            expect(print.mock.calls.map(([job]) => [job.source, job.printType, job.printerId])).toEqual([
+                ["POS_REPRINT", "CASHIER_SUMMARY", "cash"], ["POS_REPRINT", "CUSTOMER_ORDER", "cash"]
+            ]);
+            expect(photo).not.toHaveBeenCalled();
+        } finally {
+            print.mockRestore();
+            photo.mockRestore();
+        }
+    });
+
+    test("rejects a mismatched document, an ongoing original and a kitchen printer", async () => {
+        originals([{ printType: "CUSTOMER_ORDER", status: "SENT", document: { printType: "KITCHEN_ORDER" } }]);
+        expect(await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY")).toEqual([]);
+        originals([{ printType: "CUSTOMER_ORDER", status: "QUEUED", document: { printType: "CUSTOMER_ORDER" } }]);
+        expect(await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY")).toEqual([]);
+        mockPosDevice({ eventId: "evt-1", printerId: { type: "KITCHEN", eventId: "evt-1", ip: "127.0.0.1" } });
+        expect(await PrinterService.routeOrderToPrinters("sale", "pos", "CASHIER_ONLY")).toEqual([]);
+        expect(printJobFindMock).toHaveBeenCalledTimes(2);
     });
 });

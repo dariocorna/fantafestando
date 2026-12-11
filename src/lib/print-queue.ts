@@ -169,7 +169,7 @@ export async function recoverStaleManualPrintRetryClaims(eventId: string, orderI
         {
             eventId,
             orderId,
-            source: "ORDER",
+            source: { $in: ["ORDER", "POS_REPRINT"] },
             status: "QUEUED",
             heldSince: { $exists: false },
             retryClaimedAt: { $lte: new Date(Date.now() - PRINT_QUEUE_LEASE_MS) }
