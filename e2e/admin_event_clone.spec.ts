@@ -5,7 +5,7 @@ import Ingredient from "../src/models/Ingredient";
 import Product from "../src/models/Product";
 import { ensureAdminAuthenticated } from "./utils/auth";
 import { cleanupEventArtifactsByName, ensureDbConnection } from "./utils/db";
-import { uniqueSuffix } from "./utils/fixtures";
+import { setAdminEventContextCookie, uniqueSuffix } from "./utils/fixtures";
 
 test("clona il catalogo con ricette, opzioni e vincoli di vendita della festa", async ({ page }) => {
     const token = uniqueSuffix();
@@ -34,7 +34,10 @@ test("clona il catalogo con ricette, opzioni e vincoli di vendita della festa", 
                 options: [{ productId: option._id, quantity: 1 }] }]
         });
 
+        await setAdminEventContextCookie(page, String(source._id));
         await ensureAdminAuthenticated(page, "/admin/settings/events");
+        // Il selettore mostra il nome solo dopo l’inizializzazione dei controlli React.
+        await expect(page.getByTestId("admin-event-selector")).toContainText(sourceName);
         const row = page.locator("div.p-4.border").filter({ has: page.getByRole("heading", { name: sourceName, exact: true }) });
         await row.getByRole("button", { name: "Clona", exact: true }).click();
         const dialog = page.getByRole("dialog");
